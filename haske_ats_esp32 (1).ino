@@ -235,6 +235,63 @@ void loadRuntime() {
 }
 
 // ============================================
+// SAVED SWITCH STATE
+// The three relay switches are saved in their own EEPROM slot (after the
+// runtime counters), so after a power cut the controller comes back with
+// the last switch positions before it checks the app for new commands.
+// Written only when a switch actually changes, to spare the flash.
+// ============================================
+
+#define RELAY_STATE_ADDR 128
+#define RELAY_STATE_MAGIC 0x52454C59UL  // "RELY"
+
+struct RelayStateData {
+  uint32_t magic;
+  uint8_t relay1;
+  uint8_t relay2;
+  uint8_t relay3;
+  uint8_t check;
+};
+
+bool relayRestoreDone = false;  // don't save while restoring at boot
+
+void saveRelayStates() {
+  if (!relayRestoreDone) return;
+  RelayStateData d;
+  EEPROM.get(RELAY_STATE_ADDR, d);
+  uint8_t r1 = relay1State ? 1 : 0, r2 = relay2State ? 1 : 0, r3 = relay3State ? 1 : 0;
+  if (d.magic == RELAY_STATE_MAGIC && d.relay1 == r1 && d.relay2 == r2 && d.relay3 == r3) return;
+  d.magic = RELAY_STATE_MAGIC;
+  d.relay1 = r1; d.relay2 = r2; d.relay3 = r3;
+  d.check = (uint8_t)(0xA5 ^ r1 ^ (r2 << 1) ^ (r3 << 2));
+  EEPROM.put(RELAY_STATE_ADDR, d);
+  EEPROM.commit();
+  Serial.println("Switch states saved.");
+}
+
+void setRelay1(bool state);
+void setRelay2(bool state);
+void setRelay3(bool state);
+
+// Call after loadRuntime() (which starts EEPROM) and before Wi-Fi.
+void restoreRelayStates() {
+  RelayStateData d;
+  EEPROM.get(RELAY_STATE_ADDR, d);
+  bool valid = d.magic == RELAY_STATE_MAGIC && d.relay1 <= 1 && d.relay2 <= 1 && d.relay3 <= 1 &&
+               d.check == (uint8_t)(0xA5 ^ d.relay1 ^ (d.relay2 << 1) ^ (d.relay3 << 2));
+  if (valid) {
+    setRelay1(d.relay1 == 1);
+    setRelay2(d.relay2 == 1);
+    setRelay3(d.relay3 == 1);
+    Serial.println("Previous switch states restored.");
+  } else {
+    Serial.println("No saved switch states - all switches off.");
+  }
+  relayRestoreDone = true;
+  if (!valid) saveRelayStates();
+}
+
+// ============================================
 // GPIO
 // ============================================
 
@@ -256,18 +313,21 @@ void setupPins() {
 void setRelay1(bool state) {
   relay1State = state;
   digitalWrite(RELAY1_PIN, state ? RELAY_ON : RELAY_OFF);
+  saveRelayStates();
   Serial.println(state ? "AUTO Relay ON" : "AUTO Relay OFF");
 }
 
 void setRelay2(bool state) {
   relay2State = state;
   digitalWrite(RELAY2_PIN, state ? RELAY_ON : RELAY_OFF);
+  saveRelayStates();
   Serial.println(state ? "OFF PHCN Relay ON" : "OFF PHCN Relay OFF");
 }
 
 void setRelay3(bool state) {
   relay3State = state;
   digitalWrite(RELAY3_PIN, state ? RELAY_ON : RELAY_OFF);
+  saveRelayStates();
   Serial.println(state ? "OFF LOAD Relay ON" : "OFF LOAD Relay OFF");
 }
 
@@ -651,6 +711,7 @@ void setup() {
 
   setupPins();
   loadRuntime();
+  restoreRelayStates();  // last switch positions before any app update
 
   littleFSAvailable = LittleFS.begin(true);  // formats on first use
   Serial.println(littleFSAvailable ? "LittleFS initialized." : "WARNING: LittleFS initialization failed.");
